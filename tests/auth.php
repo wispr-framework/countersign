@@ -327,6 +327,16 @@ $before = count($sent);
 $c->resendVerification($form(['_token' => $csrf->token()]));
 $check('a proved account is never mailed again', count($sent) === $before);
 
+echo "\nan expired link says so\n";
+
+[$c, $accounts, $session, $csrf] = $build();
+$plain = $c->loginForm(Request::create('GET', '/login'))->body;
+$expired = $c->loginForm(Request::create('GET', '/login', [], [], ['expired' => '1']))->body;
+
+$check('the sign-in page says nothing by default', !str_contains($plain, 'expired'));
+$check('and explains an expired confirmation link', str_contains($expired, 'has expired or was already used'));
+$check('with its own notice style, not an error', str_contains($expired, 'class="notice"'));
+
 echo "\n" . ($failures === 0 ? "auth: all clear\n" : "auth: {$failures} failure(s)\n");
 
 exit($failures === 0 ? 0 : 1);

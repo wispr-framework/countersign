@@ -43,7 +43,19 @@ final class AuthController
     #[Get('/login')]
     public function loginForm(Request $request): Response
     {
-        return Response::html(Views::login($this->csrf->token(), $this->config, isset($request->query['sent'])));
+        // /login?expired=1 is where a confirmation link lands when it can no longer be
+        // consumed. Without a sentence, the visitor sees a plain sign-in form and
+        // concludes the site lost their click.
+        $notice = isset($request->query['expired']) ? $this->config->t('signin.expired') : null;
+
+        return Response::html(Views::login(
+            $this->csrf->token(),
+            $this->config,
+            isset($request->query['sent']),
+            null,
+            [],
+            $notice,
+        ));
     }
 
     #[Post('/login')]
@@ -59,7 +71,7 @@ final class AuthController
         if ($this->limiter !== null
             && ($this->limiter->tooMany($byAccount) || $this->limiter->tooMany($byAddress))) {
             return Response::html(
-                Views::login($this->csrf->token(), $this->config, false, 'Too many attempts. Try again in a few minutes.'),
+                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.toomany')),
                 429,
             );
         }
@@ -71,7 +83,7 @@ final class AuthController
             $this->limiter?->hit($byAddress);
 
             return Response::html(
-                Views::login($this->csrf->token(), $this->config, false, 'Those credentials do not match an account.'),
+                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.bad')),
                 422,
             );
         }
@@ -310,7 +322,7 @@ final class AuthController
         $password = self::field($request, 'password');
 
         if ($userId === null) {
-            return Response::html(Views::message($this->config, 'That link is invalid or has expired.'), 400);
+            return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
         }
 
         if (mb_strlen($password) < 12) {
@@ -323,7 +335,7 @@ final class AuthController
         $account = $this->accounts->findById($userId);
 
         if ($account === null) {
-            return Response::html(Views::message($this->config, 'That link is invalid or has expired.'), 400);
+            return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
         }
 
         $this->accounts->updatePassword($account, $this->hasher->hash($password));
@@ -392,7 +404,7 @@ final class AuthController
         $account = $userId === null ? null : $this->accounts->findById($userId);
 
         if ($account === null) {
-            return Response::html(Views::message($this->config, 'That link is invalid or has expired.'), 400);
+            return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
         }
 
         $this->auth->login($account);

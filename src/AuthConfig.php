@@ -36,7 +36,65 @@ final class AuthConfig
         public readonly string $afterLogin = '/',
         public readonly ?string $url = null,
         public readonly mixed $sendMail = null,
+        /**
+         * The language of the screens, for the `lang` attribute at least. It does not
+         * translate anything by itself: that is what $translate is for.
+         */
+        public readonly string $locale = 'en',
+        /**
+         * `callable(string $key, array $replace): string` — how the application says
+         * the screens in its own language. A closure, so the package depends on no
+         * i18n library; without it, the English defaults below are used.
+         */
+        public readonly mixed $translate = null,
     ) {
+    }
+
+    /**
+     * The English the package ships. An application that translates supplies every
+     * key through $translate; a missing key here renders as the key itself, which is
+     * how a half-translated screen gets noticed.
+     */
+    private const STRINGS = [
+        'signin.title' => 'Sign in',
+        'signin.sent' => 'If that address has an account, a link is on its way.',
+        'signin.expired' => 'That confirmation link has expired or was already used. Sign in, then ask for a new one.',
+        'signin.toomany' => 'Too many attempts. Try again in a few minutes.',
+        'signin.bad' => 'Those credentials do not match an account.',
+        'field.name' => 'Name',
+        'field.email' => 'Email',
+        'field.password' => 'Password',
+        'field.newpassword' => 'New password',
+        'button.signin' => 'Sign in',
+        'button.register' => 'Create the account',
+        'button.send' => 'Send the link',
+        'button.save' => 'Save',
+        'link.forgot' => 'Forgot your password?',
+        'link.create' => 'Create an account',
+        'link.have' => 'I already have an account',
+        'link.back' => 'Back to sign in',
+        'magic.label' => 'Or receive a link by email',
+        'register.title' => 'Create an account',
+        'register.hint' => 'At least 12 characters.',
+        'forgot.title' => 'Forgot your password',
+        'forgot.lede' => 'Give the address of your account and we will send a link to choose a new one.',
+        'reset.title' => 'Choose a new password',
+        'link.expired' => 'That link is invalid or has expired.',
+        'link.confirmed' => 'Your address is confirmed. Sign in.',
+    ];
+
+    /** @param array<string, string|int> $replace */
+    public function t(string $key, array $replace = []): string
+    {
+        $text = is_callable($this->translate)
+            ? (string) ($this->translate)($key, $replace)
+            : (self::STRINGS[$key] ?? $key);
+
+        foreach ($replace as $name => $value) {
+            $text = str_replace(':' . $name, (string) $value, $text);
+        }
+
+        return $text;
     }
 
     public function canMail(): bool
