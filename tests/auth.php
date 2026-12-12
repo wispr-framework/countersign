@@ -10,17 +10,17 @@ declare(strict_types=1);
  * the way the kernel calls it. What is asserted is behaviour — the same sentence
  * for an unknown address, a link that works once, a form without a token.
  *
- * Run: php packages/auth/tests/auth.php
+ * Run: php packages/countersign/tests/auth.php
  */
 
 use Wispr\Auth\Authenticator;
 use Wispr\Auth\PasswordHasher;
 use Wispr\Auth\User;
-use Wispr\AuthKit\Account;
-use Wispr\AuthKit\Accounts;
-use Wispr\AuthKit\AuthConfig;
-use Wispr\AuthKit\AuthController;
-use Wispr\AuthKit\Tokens;
+use Wispr\Auth\Account;
+use Wispr\Auth\Accounts;
+use Wispr\Countersign\AuthConfig;
+use Wispr\Countersign\AuthController;
+use Wispr\Countersign\Tokens;
 use Wispr\Csrf\Csrf;
 use Wispr\Database\Connection;
 use Wispr\HttpError;

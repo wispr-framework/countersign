@@ -5,10 +5,10 @@ declare(strict_types=1);
 /**
  * The counter behind "too many attempts".
  *
- * Run: php packages/auth/tests/ratelimit.php
+ * Run: php packages/countersign/tests/ratelimit.php
  */
 
-use Wispr\AuthKit\RateLimiter;
+use Wispr\Countersign\RateLimiter;
 use Wispr\Database\Connection;
 
 require __DIR__ . '/Harness.php';

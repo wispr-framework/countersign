@@ -2,8 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Wispr\AuthKit;
+namespace Wispr\Countersign;
 
+use Wispr\Auth\Accounts;
 use Wispr\Auth\Authenticator;
 use Wispr\Auth\PasswordHasher;
 use Wispr\Csrf\Csrf;
@@ -85,6 +86,30 @@ final class AuthController
         return Response::redirect('/login');
     }
 
+    /**
+     * The link in the confirmation mail. Consuming the token is what proves the
+     * address: it is single-use and short-lived, like every other token here.
+     */
+    #[Get('/verify/{token}')]
+    public function verify(string $token): Response
+    {
+        $userId = $this->tokens->consume($token, 'verify');
+
+        if ($userId === null) {
+            return Response::redirect('/login?expired=1');
+        }
+
+        $account = $this->accounts->findById($userId);
+
+        if ($account === null) {
+            return Response::redirect('/login');
+        }
+
+        $this->auth->login($account);
+
+        return Response::redirect($this->config->afterLogin);
+    }
+
     #[Get('/register')]
     public function registerForm(): Response
     {
@@ -126,6 +151,25 @@ final class AuthController
         }
 
         $account = $this->accounts->create($email, $name, $this->hasher->hash($password));
+
+        // An account exists, but nobody has proved that address belongs to them.
+        // Signing them in here is what makes a bot able to register a thousand
+        // accounts with a thousand invented addresses.
+        if ($this->config->verify) {
+            $token = $this->tokens->issue((int) $account->id(), 'verify');
+            $link = rtrim((string) ($this->config->url ?? ''), '/') . '/verify/' . $token;
+
+            $this->config->mail(
+                $email,
+                'Confirm your address',
+                "Hello {$name},\n\n"
+                . "One click confirms this address and opens your account:\n\n{$link}\n\n"
+                . "The link expires in 15 minutes. If you did not ask for it, ignore this message.\n",
+            );
+
+            return Response::redirect('/login?verify=1');
+        }
+
         $this->auth->login($account);
 
         return Response::redirect($this->config->afterLogin);

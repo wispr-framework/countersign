@@ -23,7 +23,7 @@ if (is_file($autoload)) {
     require $workshop . '/src/helpers.php';
 
     $prefixes = [
-        'Wispr\\AuthKit\\' => $packageRoot . '/src/',
+        'Wispr\\Countersign\\' => $packageRoot . '/src/',
         'Wispr\\Database\\' => $workshop . '/packages/database/src/',
         'Wispr\\' => $workshop . '/src/',
     ];

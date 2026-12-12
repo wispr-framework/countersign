@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Wispr\AuthKit;
+namespace Wispr\Countersign;
 
 /**
  * What an application switches on, and where a successful login lands.
@@ -26,6 +26,11 @@ final class AuthConfig
      */
     public function __construct(
         public readonly bool $signup = false,
+        /**
+         * Prove the address before the account is used. Off by default: a
+         * project that already vets its users does not need another mail.
+         */
+        public readonly bool $verify = false,
         public readonly bool $magicLink = true,
         public readonly bool $reset = true,
         public readonly string $afterLogin = '/',

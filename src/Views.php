@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Wispr\AuthKit;
+namespace Wispr\Countersign;
 
 /**
  * The auth screens. Inline HTML, escaped with e(): three forms do not justify a

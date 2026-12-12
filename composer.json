@@ -1,6 +1,6 @@
 {
-    "name": "wispr/auth",
-    "description": "Login, logout, optional sign-up, password reset and magic links: the screens, on top of the kernel's primitives.",
+    "name": "wispr/countersign",
+    "description": "Authentication screens for Wispr: login, logout, optional sign-up, password reset and magic links, on top of the kernel's primitives.",
     "type": "library",
     "license": "MIT",
     "require": {
@@ -13,7 +13,7 @@
     },
     "autoload": {
         "psr-4": {
-            "Wispr\\AuthKit\\": "src/"
+            "Wispr\\Countersign\\": "src/"
         }
     },
     "minimum-stability": "alpha",

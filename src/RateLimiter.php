@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Wispr\AuthKit;
+namespace Wispr\Countersign;
 
 use Wispr\Database\Connection;
 
