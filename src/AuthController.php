@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wispr\Countersign;
 
+use Wispr\Auth\Account;
 use Wispr\Auth\Accounts;
 use Wispr\Auth\Authenticator;
 use Wispr\Auth\PasswordHasher;
@@ -23,6 +24,9 @@ use Wispr\Response;
  */
 final class AuthController
 {
+    /** One confirmation message per five minutes, per account. */
+    private const RESEND_SECONDS = 300;
+
     private readonly PasswordHasher $hasher;
 
     public function __construct(
@@ -93,7 +97,7 @@ final class AuthController
     #[Get('/verify/{token}')]
     public function verify(string $token): Response
     {
-        $userId = $this->tokens->consume($token, 'verify');
+        $userId = $this->tokens->consume($token, Tokens::VERIFY);
 
         if ($userId === null) {
             return Response::redirect('/login?expired=1');
@@ -105,9 +109,85 @@ final class AuthController
             return Response::redirect('/login');
         }
 
+        // Consuming the token was the proof; this records it. The date is what
+        // the application reads to unlock an action, so it is written before the
+        // redirect — a confirmation that lands after the page would unlock
+        // nothing until the next request.
+        $this->accounts->markEmailVerified($account->id());
         $this->auth->login($account);
 
         return Response::redirect($this->config->afterLogin);
+    }
+
+    /**
+     * Sends the confirmation link again — at most once every five minutes.
+     *
+     * A resend button is a way to mail a stranger's address from our domain, so
+     * the throttle is not a courtesy: it is the difference between a forgotten
+     * link and a way to fill an inbox. The same rule protects the address that
+     * was typed by mistake.
+     */
+    #[Post('/verify/resend')]
+    public function resendVerification(Request $request): Response
+    {
+        $this->assertToken($request);
+
+        $id = $this->auth->id();
+
+        if ($id === null) {
+            throw new HttpError(
+                401,
+                'E_UNAUTHENTICATED',
+                'Sign in to confirm your address.',
+                'Sign in, then ask for a new link.',
+            );
+        }
+
+        $account = $this->accounts->findById($id);
+
+        // Already proved, or gone: nothing to resend, and no error either — the
+        // page the form lives on is the right place to land.
+        if ($account === null || $account->emailVerifiedAt() !== null) {
+            return Response::redirect($this->config->afterLogin);
+        }
+
+        if ($this->tokens->recentlyIssued((int) $account->id(), Tokens::VERIFY, self::RESEND_SECONDS)) {
+            return Response::redirect(self::withQuery($this->config->afterLogin, 'verify=wait'));
+        }
+
+        if (!$this->config->canMail()) {
+            throw new HttpError(
+                503,
+                'E_MAIL_UNAVAILABLE',
+                'No mailer is configured, so no link can be sent.',
+                'Set sendMail in AuthConfig: the package builds the message, a mailer sends it.',
+            );
+        }
+
+        $this->sendVerification($account);
+
+        return Response::redirect(self::withQuery($this->config->afterLogin, 'verify=sent'));
+    }
+
+    /** Issues a confirmation link and mails it. The caller decides whether it may be sent. */
+    private function sendVerification(Account $account): void
+    {
+        $token = $this->tokens->issue((int) $account->id(), Tokens::VERIFY);
+        $link = rtrim((string) ($this->config->url ?? ''), '/') . '/verify/' . $token;
+
+        $this->config->mail(
+            $account->email(),
+            'Confirm your address',
+            "Hello {$account->name()},\n\n"
+            . "One click confirms this address and unlocks your list:\n\n{$link}\n\n"
+            . "The link expires in 15 minutes. If you did not ask for it, ignore this message.\n",
+        );
+    }
+
+    /** `/my/collect` plus a query flag, without assuming the path has none. */
+    private static function withQuery(string $path, string $query): string
+    {
+        return $path . (str_contains($path, '?') ? '&' : '?') . $query;
     }
 
     #[Get('/register')]
@@ -152,25 +232,16 @@ final class AuthController
 
         $account = $this->accounts->create($email, $name, $this->hasher->hash($password));
 
-        // An account exists, but nobody has proved that address belongs to them.
-        // Signing them in here is what makes a bot able to register a thousand
-        // accounts with a thousand invented addresses.
-        if ($this->config->verify) {
-            $token = $this->tokens->issue((int) $account->id(), 'verify');
-            $link = rtrim((string) ($this->config->url ?? ''), '/') . '/verify/' . $token;
-
-            $this->config->mail(
-                $email,
-                'Confirm your address',
-                "Hello {$name},\n\n"
-                . "One click confirms this address and opens your account:\n\n{$link}\n\n"
-                . "The link expires in 15 minutes. If you did not ask for it, ignore this message.\n",
-            );
-
-            return Response::redirect('/login?verify=1');
-        }
-
+        // The session opens now, before the address is proved. Making somebody
+        // sign in again to read a banner they cannot act on is an extra step
+        // that teaches nothing; what the session cannot do until the link is
+        // followed is refused at the actions themselves, where the reason can be
+        // spelled out (403 E_EMAIL_UNVERIFIED).
         $this->auth->login($account);
+
+        if ($this->config->verify) {
+            $this->sendVerification($account);
+        }
 
         return Response::redirect($this->config->afterLogin);
     }

@@ -39,6 +39,7 @@ final class Row implements Account
         private string $email,
         private string $name,
         private string $hash,
+        private ?string $verifiedAt = null,
     ) {
     }
 
@@ -65,6 +66,11 @@ final class Row implements Account
     public function name(): string
     {
         return $this->name;
+    }
+
+    public function emailVerifiedAt(): ?string
+    {
+        return $this->verifiedAt;
     }
 }
 
@@ -96,7 +102,15 @@ final class AccountsInSqlite implements Accounts
             'password_hash' => $passwordHash,
         ]);
 
-        return new Row($id, $email, $name, $passwordHash);
+        return new Row($id, $email, $name, $passwordHash, null);
+    }
+
+    public function markEmailVerified(int|string $id): void
+    {
+        $this->db->table('users')
+            ->where('id', (int) $id)
+            ->where('email_verified_at', null)
+            ->update(['email_verified_at' => gmdate('Y-m-d H:i:s')]);
     }
 
     public function updatePassword(User $user, string $passwordHash): void
@@ -107,7 +121,13 @@ final class AccountsInSqlite implements Accounts
     /** @param array<string, mixed> $row */
     private static function map(array $row): Account
     {
-        return new Row((int) $row['id'], (string) $row['email'], (string) $row['name'], (string) $row['password_hash']);
+        return new Row(
+            (int) $row['id'],
+            (string) $row['email'],
+            (string) $row['name'],
+            (string) $row['password_hash'],
+            $row['email_verified_at'] === null ? null : (string) $row['email_verified_at'],
+        );
     }
 }
 
@@ -130,7 +150,7 @@ $refused = static function (callable $fn, string $code): bool {
     return false;
 };
 
-$build = static function (bool $signup = true, bool $magic = true, bool $reset = true): array {
+$build = static function (bool $signup = true, bool $magic = true, bool $reset = true, bool $verify = false): array {
     $dir = sys_get_temp_dir() . '/wispr-auth-' . bin2hex(random_bytes(5));
     mkdir($dir, 0o775, true);
 
@@ -140,6 +160,7 @@ $build = static function (bool $signup = true, bool $magic = true, bool $reset =
         $t->string('email');
         $t->string('name');
         $t->string('password_hash', 255);
+        $t->string('email_verified_at', 19)->nullable();
         $t->unique('email');
     });
     $db->schema()->create('auth_tokens', static function (\Wispr\Database\Table $t): void {
@@ -162,6 +183,7 @@ $build = static function (bool $signup = true, bool $magic = true, bool $reset =
 
     $config = new AuthConfig(
         signup: $signup,
+        verify: $verify,
         magicLink: $magic,
         reset: $reset,
         url: 'http://localhost:8000',
@@ -172,7 +194,7 @@ $build = static function (bool $signup = true, bool $magic = true, bool $reset =
 
     $controller = new AuthController($config, $accounts, $authenticator, $tokens, $csrf);
 
-    return [$controller, $accounts, $session, $csrf, $tokens, $sent, $config];
+    return [$controller, $accounts, $session, $csrf, $tokens, $sent, $config, $db];
 };
 
 $form = static fn (array $post): Request => Request::create('POST', '/login', $post);
@@ -260,6 +282,50 @@ $check('the same link cannot be replayed', $c->reset(Request::create('POST', '/r
     '_token' => $csrf->token(),
     'password' => 'another passphrase here',
 ]), $linkToken)->status() === 400);
+
+echo "\nthe session opens at sign-up, and the link proves the address\n";
+
+[$c, $accounts, $session, $csrf, $tokens, $sent, $config, $db] = $build(verify: true);
+
+$location = static function (\Wispr\Response $response): string {
+    foreach ($response->headers() as $name => $value) {
+        if (strtolower((string) $name) === 'location') {
+            return (string) $value;
+        }
+    }
+
+    return '';
+};
+
+$landed = $c->register($form(['_token' => $csrf->token(), 'name' => 'Eve', 'email' => 'eve@example.com', 'password' => 'a very long password']));
+$eve = $accounts->findOneBy('email', 'eve@example.com');
+
+$check('sign-up lands on afterLogin, not on the login page', $location($landed) === '/');
+$check('the session opens at sign-up', $session->get('_auth_id') !== null);
+$check('one confirmation message is sent', count($sent) === 1 && $sent[0]['to'] === 'eve@example.com');
+$check('the account is not proved yet', $eve !== null && $eve->emailVerifiedAt() === null);
+
+// a resend button is a mail amplifier: the first press must hit the throttle
+$throttled = $c->resendVerification($form(['_token' => $csrf->token()]));
+$check('a resend within five minutes sends nothing', count($sent) === 1);
+$check('and says to wait', $location($throttled) === '/?verify=wait');
+
+// five minutes later the same press is legitimate: backdate what was issued
+$db->table('auth_tokens')->where('purpose', Tokens::VERIFY)->update(['created_at' => gmdate('Y-m-d H:i:s', time() - 600)]);
+$again = $c->resendVerification($form(['_token' => $csrf->token()]));
+$check('after five minutes it sends a new link', count($sent) === 2);
+$check('and confirms it was sent', $location($again) === '/?verify=sent');
+
+preg_match('#/verify/([a-f0-9]{64})#', (string) $sent[1]['body'], $m);
+$confirmed = $c->verify($m[1] ?? '');
+
+$check('the link answers 303', $confirmed->status() === 303);
+$check('the address is now proved', ($proved = $accounts->findById($eve->id())) !== null && $proved->emailVerifiedAt() !== null);
+$check('a used link cannot be replayed', $location($c->verify($m[1] ?? '')) === '/login?expired=1');
+
+$before = count($sent);
+$c->resendVerification($form(['_token' => $csrf->token()]));
+$check('a proved account is never mailed again', count($sent) === $before);
 
 echo "\n" . ($failures === 0 ? "auth: all clear\n" : "auth: {$failures} failure(s)\n");
 

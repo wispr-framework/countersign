@@ -22,12 +22,36 @@ final class Tokens
 {
     public const MAGIC_LINK = 'magic';
     public const RESET = 'reset';
+    public const VERIFY = 'verify';
 
     public function __construct(
         private readonly Connection $db,
         private readonly string $table = 'auth_tokens',
         private readonly int $ttlSeconds = 900,
     ) {
+    }
+
+    /**
+     * Whether a token of this purpose was issued for that account within the
+     * last $withinSeconds — the throttle behind a resend button.
+     *
+     * Read row by row rather than with a predicate: the builder has no
+     * comparison operator in this version, and a throttle that guesses is worse
+     * than a throttle that reads five rows.
+     */
+    public function recentlyIssued(int $userId, string $purpose, int $withinSeconds): bool
+    {
+        $cutoff = time() - $withinSeconds;
+
+        foreach ($this->db->table($this->table)->where('user_id', $userId)->where('purpose', $purpose)->get() as $row) {
+            $stamp = new \DateTimeImmutable((string) $row['created_at'], new \DateTimeZone('UTC'));
+
+            if ($stamp->getTimestamp() > $cutoff) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The token to put in the URL, and the row hash. */
