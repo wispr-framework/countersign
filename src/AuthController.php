@@ -219,6 +219,7 @@ final class AuthController
         $email = mb_strtolower(self::field($request, 'email'));
         $name = self::field($request, 'name');
         $password = self::field($request, 'password');
+        $publicName = self::slug(self::field($request, 'public_name'));
         $errors = [];
 
         if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
@@ -238,11 +239,21 @@ final class AuthController
             $errors['password'] = 'At least 12 characters.';
         }
 
+        // The public name is the one in the link, so it is checked like a route: format,
+        // reserved words of the application, and uniqueness.
+        if ($publicName === '' || preg_match('/^[a-z0-9](?:[a-z0-9-]{1,28})[a-z0-9]$/', $publicName) !== 1) {
+            $errors['public_name'] = 'Three to thirty characters: lower-case letters, digits and hyphens.';
+        } elseif (in_array($publicName, $this->config->reservedNames, true)) {
+            $errors['public_name'] = 'That name is taken by the site itself.';
+        } elseif ($this->accounts->findOneBy('username', $publicName) !== null) {
+            $errors['public_name'] = 'Somebody already uses that name — add a hyphen or a digit.';
+        }
+
         if ($errors !== []) {
             return Response::html(Views::register($this->csrf->token(), $this->config, $errors), 422);
         }
 
-        $account = $this->accounts->create($email, $name, $this->hasher->hash($password));
+        $account = $this->accounts->create($email, $name, $this->hasher->hash($password), $publicName);
 
         // The session opens now, before the address is proved. Making somebody
         // sign in again to read a banner they cannot act on is an extra step
@@ -475,6 +486,19 @@ final class AuthController
         $ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
         return is_string($ip) && $ip !== '' ? $ip : 'unknown';
+    }
+
+    /**
+     * A name a person typed, made into the shape a link can carry: lower case, accents
+     * folded, runs of anything else collapsed into one hyphen, no hyphen at the ends.
+     */
+    public static function slug(string $raw): string
+    {
+        $ascii = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $raw);
+        $ascii = $ascii === false ? $raw : $ascii;
+        $slug = strtolower(trim((string) preg_replace('/[^a-zA-Z0-9]+/', '-', $ascii), '-'));
+
+        return mb_substr($slug, 0, 30);
     }
 
     private static function field(Request $request, string $name): string

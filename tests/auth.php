@@ -94,11 +94,12 @@ final class AccountsInSqlite implements Accounts
         return $row === null ? null : self::map($row);
     }
 
-    public function create(string $email, string $name, string $passwordHash): Account
+    public function create(string $email, string $name, string $passwordHash, ?string $publicName = null): Account
     {
         $id = $this->db->table('users')->insert([
             'email' => $email,
             'name' => $name,
+            'username' => $publicName,
             'password_hash' => $passwordHash,
         ]);
 
@@ -150,7 +151,7 @@ $refused = static function (callable $fn, string $code): bool {
     return false;
 };
 
-$build = static function (bool $signup = true, bool $magic = true, bool $reset = true, bool $verify = false): array {
+$build = static function (bool $signup = true, bool $magic = true, bool $reset = true, bool $verify = false, array $reserved = []): array {
     $dir = sys_get_temp_dir() . '/wispr-auth-' . bin2hex(random_bytes(5));
     mkdir($dir, 0o775, true);
 
@@ -159,6 +160,7 @@ $build = static function (bool $signup = true, bool $magic = true, bool $reset =
         $t->id();
         $t->string('email');
         $t->string('name');
+        $t->string('username', 40)->nullable();
         $t->string('password_hash', 255);
         $t->string('email_verified_at', 19)->nullable();
         $t->unique('email');
@@ -187,6 +189,7 @@ $build = static function (bool $signup = true, bool $magic = true, bool $reset =
         magicLink: $magic,
         reset: $reset,
         url: 'http://localhost:8000',
+        reservedNames: $reserved,
         sendMail: static function (string $to, string $subject, string $body) use ($sent): void {
             $sent[] = ['to' => $to, 'subject' => $subject, 'body' => $body];
         },
@@ -231,10 +234,27 @@ echo "\nsign-up is a switch, not a default\n";
 $check('closed sign-up answers 404', $refused(static fn () => $c->registerForm(), 'E_AUTH_SIGNUP_CLOSED'));
 
 [$c, $accounts, $session, $csrf] = $build();
-$created = $c->register($form(['_token' => $csrf->token(), 'name' => 'Carol', 'email' => 'carol@example.com', 'password' => 'a very long password']));
+$created = $c->register($form(['_token' => $csrf->token(), 'name' => 'Carol', 'public_name' => 'carol', 'email' => 'carol@example.com', 'password' => 'a very long password']));
 $check('open sign-up creates the account', $created->status() === 303 && $accounts->findOneBy('email', 'carol@example.com') !== null);
 $check('and signs the person in', $session->get('_auth_id') !== null);
-$check('a short password is refused with 422', $c->register($form(['_token' => $csrf->token(), 'name' => 'Dan', 'email' => 'dan@example.com', 'password' => 'short']))->status() === 422);
+$check('a short password is refused with 422', $c->register($form(['_token' => $csrf->token(), 'name' => 'Dan', 'public_name' => 'dan', 'email' => 'dan@example.com', 'password' => 'short']))->status() === 422);
+
+// The public name is the one in the link: it is folded to a slug, then checked like a
+// route — shape, reserved words, uniqueness.
+$check('a name with a space is folded, not refused', Wispr\Countersign\AuthController::slug('Frédéric Blanc') === 'frederic-blanc', Wispr\Countersign\AuthController::slug('Frédéric Blanc'));
+$check('a name that folds to nothing is refused', $c->register($form(['_token' => $csrf->token(), 'name' => 'Eve', 'public_name' => '   ', 'email' => 'eve2@example.com', 'password' => 'a very long password']))->status() === 422);
+
+[$rc, $raccounts, $rsession, $rcsrf] = $build(reserved: ['admin']);
+$check('a name the application reserved is refused', $rc->register($form(['_token' => $rcsrf->token(), 'name' => 'Eve', 'public_name' => 'admin', 'email' => 'eve3@example.com', 'password' => 'a very long password']))->status() === 422);
+
+[$tc, $taccounts, $tsession, $tcsrf] = $build();
+$taccounts->create('taken@example.com', 'Taken', $hasher->hash('a very long password'), 'taken-name');
+$check('a name somebody already uses is refused', $tc->register($form(['_token' => $tcsrf->token(), 'name' => 'Eve', 'public_name' => 'taken-name', 'email' => 'eve5@example.com', 'password' => 'a very long password']))->status() === 422);
+
+[$fc, $faccounts, $fsession, $fcsrf] = $build();
+$fc->register($form(['_token' => $fcsrf->token(), 'name' => 'Folded', 'public_name' => 'Le Petit Renard', 'email' => 'folded@example.com', 'password' => 'a very long password']));
+$check('and the account keeps the folded name', ($faccounts->findOneBy('email', 'folded@example.com')?->id() ?? 0) > 0
+    && $faccounts->findOneBy('username', 'le-petit-renard') !== null);
 
 echo "\nthe magic link works once\n";
 
@@ -297,7 +317,7 @@ $location = static function (\Wispr\Response $response): string {
     return '';
 };
 
-$landed = $c->register($form(['_token' => $csrf->token(), 'name' => 'Eve', 'email' => 'eve@example.com', 'password' => 'a very long password']));
+$landed = $c->register($form(['_token' => $csrf->token(), 'name' => 'Eve', 'public_name' => 'eve', 'email' => 'eve@example.com', 'password' => 'a very long password']));
 $eve = $accounts->findOneBy('email', 'eve@example.com');
 
 $check('sign-up lands on afterLogin, not on the login page', $location($landed) === '/');

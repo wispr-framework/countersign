@@ -47,6 +47,14 @@ final class AuthConfig
          * i18n library; without it, the English defaults below are used.
          */
         public readonly mixed $translate = null,
+        /**
+         * Names a public link may not take: the routes of the application itself. A
+         * slug is chosen by a person, so the list is the application's — the package
+         * only knows it must not become /admin.
+         *
+         * @var list<string>
+         */
+        public readonly array $reservedNames = [],
     ) {
     }
 

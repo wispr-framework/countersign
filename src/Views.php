@@ -68,6 +68,10 @@ final class Views
             . '<form method="post" action="/register">'
             . self::token($token)
             . self::text('name', $t('field.name'), 'text', $errors['name'] ?? null)
+            // The public name is asked here, not derived: an address carries a person's
+            // real name more often than not, and a link is public.
+            . self::text('public_name', $t('field.public_name'), 'text', $errors['public_name'] ?? null)
+            . '<p class="hint">' . e($t('field.public_name_hint')) . '</p>'
             . self::text('email', $t('field.email'), 'email', $errors['email'] ?? null)
             . self::text('password', $t('field.password'), 'password', $errors['password'] ?? null)
             . '<p class="hint">' . e($t('register.hint')) . '</p>'
