@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Wispr\Countersign;
 
+use Wispr\Auth\Account;
+
 /**
  * What an application switches on, and where a successful login lands.
  *
@@ -55,7 +57,55 @@ final class AuthConfig
          * @var list<string>
          */
         public readonly array $reservedNames = [],
+        /**
+         * What a password must pass before it is hashed. The default checks length
+         * only; give it a BreachLookup to refuse the passwords that leaked.
+         */
+        public readonly PasswordPolicy $passwordPolicy = new PasswordPolicy(),
+        /**
+         * `callable(Account $account, string $context): void` — a session just
+         * opened for this account. Context: 'password', 'twofactor', 'magic',
+         * 'verify', 'register' or 'reset': a new sign-in is worth telling somebody
+         * about, a sign-up is the person doing it themselves.
+         */
+        public readonly mixed $onLogin = null,
+        /**
+         * `callable(Account $account, string $context): void` — the password just
+         * changed ('reset' by mail, or 'change' from the account page). The mail
+         * that says so is the one an attacker cannot stop.
+         */
+        public readonly mixed $onPasswordChange = null,
+        /**
+         * `callable(Account $account, string $code): bool` — a recovery code
+         * typed instead of a TOTP code, consumed on success. The password has
+         * already been proved when it is asked.
+         */
+        public readonly mixed $recovery = null,
+        /**
+         * `callable(string $title, string $content): string` — how a screen is wrapped:
+         * the application's own shell (header, footer, stylesheet) around the form. Null
+         * keeps the package's bare page with its own ``/auth.css``, so the screens still
+         * work standalone. Content is an HTML fragment (`<h1>…<form>…`); quote nothing
+         * twice — it is already escaped.
+         */
+        public readonly mixed $layout = null,
     ) {
+    }
+
+    /** Tells the application a session opened; a hook that throws is its own decision. */
+    public function loggedIn(Account $account, string $context): void
+    {
+        if (is_callable($this->onLogin)) {
+            ($this->onLogin)($account, $context);
+        }
+    }
+
+    /** Tells the application the password changed — by reset or from the account page. */
+    public function passwordChanged(Account $account, string $context): void
+    {
+        if (is_callable($this->onPasswordChange)) {
+            ($this->onPasswordChange)($account, $context);
+        }
     }
 
     /**
@@ -83,12 +133,21 @@ final class AuthConfig
         'link.back' => 'Back to sign in',
         'magic.label' => 'Or receive a link by email',
         'register.title' => 'Create an account',
-        'register.hint' => 'At least 12 characters.',
+        'register.hint' => 'At least 12 characters, up to 128 — a phrase with spaces is fine.',
         'forgot.title' => 'Forgot your password',
         'forgot.lede' => 'Give the address of your account and we will send a link to choose a new one.',
         'reset.title' => 'Choose a new password',
         'link.expired' => 'That link is invalid or has expired.',
         'link.confirmed' => 'Your address is confirmed. Sign in.',
+        'password.short' => 'At least 12 characters.',
+        'password.long' => 'At most 128 characters — a phrase is fine.',
+        'password.compromised' => 'That password has appeared in a public data breach. Choose another one.',
+        'twofactor.title' => 'Two-factor code',
+        'twofactor.lede' => 'Enter the six-digit code from your authenticator app, or one of your recovery codes.',
+        'twofactor.field' => 'Code',
+        'twofactor.button' => 'Confirm',
+        'twofactor.bad' => 'That code is not right. Try the next one.',
+        'twofactor.back' => 'Sign in with another account',
     ];
 
     /** @param array<string, string|int> $replace */

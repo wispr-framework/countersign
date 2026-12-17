@@ -72,6 +72,24 @@ final class Tokens
     }
 
     /**
+     * Reads a token without consuming it: the confirmation page of a magic link needs
+     * to know whether the link is still good before the person clicks its button.
+     * Email scanners fetch a link (GET) the second it arrives; only a POST spends it.
+     */
+    public function peek(string $token, string $purpose): ?int
+    {
+        $hash = hash('sha256', $token);
+        $row = $this->db->table($this->table)->where('token_hash', $hash)->first();
+
+        if ($row === null || (string) ($row['purpose'] ?? '') !== $purpose || ($row['used_at'] ?? null) !== null
+            || (string) ($row['expires_at'] ?? '') < gmdate('Y-m-d H:i:s')) {
+            return null;
+        }
+
+        return (int) $row['user_id'];
+    }
+
+    /**
      * Consumes a token and returns the user id, or null when it is unknown,
      * expired, of another purpose, or already used.
      */

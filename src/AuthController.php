@@ -14,6 +14,7 @@ use Wispr\Map\Get;
 use Wispr\Map\Post;
 use Wispr\Request;
 use Wispr\Response;
+use Wispr\Session\Session;
 
 /**
  * The six screens, and the rules that make them safe.
@@ -27,6 +28,10 @@ final class AuthController
     /** One confirmation message per five minutes, per account. */
     private const RESEND_SECONDS = 300;
 
+    /** Where a second sign-in step (2FA, magic link, verification) finds the page
+     *  the reader was going to before the password, when that request has no `next`. */
+    private const NEXT_KEY = '_auth_next';
+
     private readonly PasswordHasher $hasher;
 
     public function __construct(
@@ -36,8 +41,59 @@ final class AuthController
         private readonly Tokens $tokens,
         private readonly Csrf $csrf,
         private readonly ?RateLimiter $limiter = null,
+        private readonly ?Session $session = null,
     ) {
         $this->hasher = new PasswordHasher();
+    }
+
+    /**
+     * Where a form must send the reader once the account is proved: the local path it
+     * was asked for (`next`), or the configured landing page. Only a path on this site
+     * qualifies — `//host`, a scheme, a backslash or a line break are not a destination.
+     */
+    private static function validNext(string $raw): string
+    {
+        if ($raw === '' || strlen($raw) > 500 || !str_starts_with($raw, '/') || str_starts_with($raw, '//')
+            || str_contains($raw, '\\') || preg_match('/[\r\n]/', $raw) === 1) {
+            return '';
+        }
+
+        return $raw;
+    }
+
+    /**
+     * The destination asked for, or the one remembered in the session.
+     *
+     * A magic link, an email confirmation or a second-factor screen is a new request
+     * with no query string: without the session copy the reader would sign in and
+     * land on the default page, losing the /add?url=… page the bookmarklet opened.
+     */
+    private function nextFrom(?Request $request): string
+    {
+        if ($request !== null) {
+            $raw = trim((string) ($request->post['next'] ?? $request->query['next'] ?? ''));
+            $next = self::validNext($raw);
+
+            if ($next !== '') {
+                $this->session?->set(self::NEXT_KEY, $next);
+
+                return $next;
+            }
+        }
+
+        $stored = $this->session?->get(self::NEXT_KEY);
+
+        return is_string($stored) ? self::validNext(trim($stored)) : '';
+    }
+
+    private function clearNext(): void
+    {
+        $this->session?->remove(self::NEXT_KEY);
+    }
+
+    private function destination(string $next): string
+    {
+        return $next === '' ? $this->config->afterLogin : $next;
     }
 
     #[Get('/login')]
@@ -55,6 +111,7 @@ final class AuthController
             null,
             [],
             $notice,
+            self::nextFrom($request),
         ));
     }
 
@@ -62,8 +119,9 @@ final class AuthController
     public function login(Request $request): Response
     {
         $this->assertToken($request);
+        $next = self::nextFrom($request);
         $email = self::field($request, 'email');
-        $password = self::field($request, 'password');
+        $password = self::secret($request, 'password');
         $ip = self::ip();
         $byAccount = 'login:' . $email;
         $byAddress = 'login:ip:' . $ip;
@@ -71,7 +129,7 @@ final class AuthController
         if ($this->limiter !== null
             && ($this->limiter->tooMany($byAccount) || $this->limiter->tooMany($byAddress))) {
             return Response::html(
-                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.toomany')),
+                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.toomany'), [], null, $next),
                 429,
             );
         }
@@ -83,14 +141,86 @@ final class AuthController
             $this->limiter?->hit($byAddress);
 
             return Response::html(
-                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.bad')),
+                Views::login($this->csrf->token(), $this->config, false, $this->config->t('signin.bad'), [], null, $next),
                 422,
             );
         }
 
         $this->limiter?->clear($byAccount);
 
-        return Response::redirect($this->config->afterLogin);
+        // A right password is not a session yet when the account has a second factor:
+        // the browser is held pending until a code from the app (or a recovery code) arrives.
+        if ($this->auth->requiresTwoFactorConfirmation()) {
+            return Response::html(Views::twoFactor($this->csrf->token(), $this->config, null, $next));
+        }
+
+        $this->afterLogin('password');
+        $this->clearNext();
+
+        return Response::redirect($this->destination($next));
+    }
+
+    #[Get('/login/2fa')]
+    public function twoFactorForm(?Request $request = null): Response
+    {
+        if (!$this->auth->requiresTwoFactorConfirmation()) {
+            return Response::redirect('/login');
+        }
+
+        return Response::html(Views::twoFactor($this->csrf->token(), $this->config, null, self::nextFrom($request)));
+    }
+
+    /**
+     * The second step: a six-digit TOTP code, or one of the account's recovery codes.
+     *
+     * The password is already proved when this is reached, so the only thing to
+     * guard is the guessing: the attempts are counted per account, like a login.
+     */
+    #[Post('/login/2fa')]
+    public function twoFactor(Request $request): Response
+    {
+        $this->assertToken($request);
+        $next = self::nextFrom($request);
+
+        $pending = $this->auth->pendingUser();
+
+        if (!$pending instanceof Account) {
+            return Response::redirect('/login');
+        }
+
+        $key = '2fa:' . (string) $pending->id();
+
+        if ($this->limiter !== null && $this->limiter->tooMany($key)) {
+            return Response::html(
+                Views::twoFactor($this->csrf->token(), $this->config, $this->config->t('signin.toomany'), $next),
+                429,
+            );
+        }
+
+        $code = self::secret($request, 'code');
+        $ok = $this->auth->confirmTwoFactor($code);
+
+        // A recovery code is the way back in when the phone is gone: single-use,
+        // consumed by the application, tried only after the password was proved.
+        if (!$ok && is_callable($this->config->recovery) && ($this->config->recovery)($pending, $code) === true) {
+            $this->auth->login($pending);
+            $ok = true;
+        }
+
+        if (!$ok) {
+            $this->limiter?->hit($key);
+
+            return Response::html(
+                Views::twoFactor($this->csrf->token(), $this->config, $this->config->t('twofactor.bad'), $next),
+                422,
+            );
+        }
+
+        $this->limiter?->clear($key);
+        $this->afterLogin('twofactor', $pending);
+        $this->clearNext();
+
+        return Response::redirect($this->destination($next));
     }
 
     #[Post('/logout')]
@@ -126,9 +256,12 @@ final class AuthController
         // redirect — a confirmation that lands after the page would unlock
         // nothing until the next request.
         $this->accounts->markEmailVerified($account->id());
+        $next = $this->nextFrom(null);
         $this->auth->login($account);
+        $this->afterLogin('verify', $account);
+        $this->clearNext();
 
-        return Response::redirect($this->config->afterLogin);
+        return Response::redirect($this->destination($next));
     }
 
     /**
@@ -203,11 +336,11 @@ final class AuthController
     }
 
     #[Get('/register')]
-    public function registerForm(): Response
+    public function registerForm(?Request $request = null): Response
     {
         $this->requireSignup();
 
-        return Response::html(Views::register($this->csrf->token(), $this->config));
+        return Response::html(Views::register($this->csrf->token(), $this->config, [], self::nextFrom($request)));
     }
 
     #[Post('/register')]
@@ -215,10 +348,11 @@ final class AuthController
     {
         $this->requireSignup();
         $this->assertToken($request);
+        $next = self::nextFrom($request);
 
         $email = mb_strtolower(self::field($request, 'email'));
         $name = self::field($request, 'name');
-        $password = self::field($request, 'password');
+        $password = self::secret($request, 'password');
         $publicName = self::slug(self::field($request, 'public_name'));
         $errors = [];
 
@@ -235,8 +369,10 @@ final class AuthController
             $errors['name'] = 'Your name is required.';
         }
 
-        if (mb_strlen($password) < 12) {
-            $errors['password'] = 'At least 12 characters.';
+        $problem = $this->config->passwordPolicy->check($password);
+
+        if ($problem !== null) {
+            $errors['password'] = $this->config->t('password.' . $problem);
         }
 
         // The public name is the one in the link, so it is checked like a route: format,
@@ -250,7 +386,7 @@ final class AuthController
         }
 
         if ($errors !== []) {
-            return Response::html(Views::register($this->csrf->token(), $this->config, $errors), 422);
+            return Response::html(Views::register($this->csrf->token(), $this->config, $errors, $next), 422);
         }
 
         $account = $this->accounts->create($email, $name, $this->hasher->hash($password), $publicName);
@@ -261,12 +397,15 @@ final class AuthController
         // followed is refused at the actions themselves, where the reason can be
         // spelled out (403 E_EMAIL_UNVERIFIED).
         $this->auth->login($account);
+        $this->afterLogin('register', $account);
 
         if ($this->config->verify) {
             $this->sendVerification($account);
         }
 
-        return Response::redirect($this->config->afterLogin);
+        $this->clearNext();
+
+        return Response::redirect($this->destination($next));
     }
 
     #[Get('/forgot')]
@@ -329,18 +468,22 @@ final class AuthController
         $this->requireReset();
         $this->assertToken($request);
 
+        $password = self::secret($request, 'password');
+        $problem = $this->config->passwordPolicy->check($password);
+
+        // The policy is checked before the token is spent: a password refused for its
+        // length must leave the link usable, or the visitor has to ask for another one.
+        if ($problem !== null) {
+            return Response::html(
+                Views::reset($this->csrf->token(), $token, $this->config, $this->config->t('password.' . $problem)),
+                422,
+            );
+        }
+
         $userId = $this->tokens->consume($token, Tokens::RESET);
-        $password = self::field($request, 'password');
 
         if ($userId === null) {
             return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
-        }
-
-        if (mb_strlen($password) < 12) {
-            return Response::html(
-                Views::reset($this->csrf->token(), $token, $this->config, 'At least 12 characters.'),
-                422,
-            );
         }
 
         $account = $this->accounts->findById($userId);
@@ -350,9 +493,18 @@ final class AuthController
         }
 
         $this->accounts->updatePassword($account, $this->hasher->hash($password));
-        $this->auth->login($account);
 
-        return Response::redirect($this->config->afterLogin);
+        // Every session opened before the reset closes — the browser an attacker held
+        // is exactly the one a new password is meant to end. Then this request opens a
+        // fresh session for the visitor who typed the new password.
+        $this->auth->logoutEverywhere($account->id());
+        $next = $this->nextFrom(null);
+        $this->auth->login($account);
+        $this->config->passwordChanged($account, 'reset');
+        $this->afterLogin('reset', $account);
+        $this->clearNext();
+
+        return Response::redirect($this->destination($next));
     }
 
     /**
@@ -362,6 +514,8 @@ final class AuthController
     #[Post('/magic')]
     public function magicRequest(Request $request): Response
     {
+        $next = $this->nextFrom($request);
+
         if (!$this->config->magicLink) {
             throw new HttpError(
                 404,
@@ -389,7 +543,7 @@ final class AuthController
                     $account->email(),
                     'Your sign-in link',
                     "Open this link within 15 minutes:\n\n"
-                    . $this->baseUrl() . '/magic/' . $token . "\n\n"
+                    . $this->baseUrl() . '/magic/' . $token . ($next === '' ? '' : '?next=' . rawurlencode($next)) . "\n\n"
                     . "If you did not ask for it, ignore this message.",
                 );
             }
@@ -398,9 +552,13 @@ final class AuthController
         return Response::redirect('/login?sent=1');
     }
 
-    /** The magic link: one GET, one session, no password typed. */
+    /**
+     * The magic link, step one: a GET only shows a confirmation button. Mail scanners
+     * and link previews fetch URLs automatically — a GET that logs in spends the
+     * single-use token before the person ever clicks it.
+     */
     #[Get('/magic/{token}')]
-    public function magic(string $token): Response
+    public function magicConfirm(string $token, ?Request $request = null): Response
     {
         if (!$this->config->magicLink) {
             throw new HttpError(
@@ -411,6 +569,30 @@ final class AuthController
             );
         }
 
+        $userId = $this->tokens->peek($token, Tokens::MAGIC_LINK);
+        $account = $userId === null ? null : $this->accounts->findById($userId);
+
+        if ($account === null) {
+            return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
+        }
+
+        return Response::html(Views::magicConfirm($token, $this->csrf->token(), $this->config, $this->nextFrom($request)));
+    }
+
+    /** The magic link, step two: the button's POST consumes the token and signs in. */
+    #[Post('/magic/{token}')]
+    public function magic(Request $request, string $token): Response
+    {
+        if (!$this->config->magicLink) {
+            throw new HttpError(
+                404,
+                'E_AUTH_FLOW_OFF',
+                'This sign-in method is not enabled.',
+                'Switch AuthConfig::magicLink on to accept magic links.',
+            );
+        }
+
+        $this->assertToken($request);
         $userId = $this->tokens->consume($token, Tokens::MAGIC_LINK);
         $account = $userId === null ? null : $this->accounts->findById($userId);
 
@@ -418,9 +600,12 @@ final class AuthController
             return Response::html(Views::message($this->config, $this->config->t('link.expired')), 400);
         }
 
+        $next = $this->nextFrom($request);
         $this->auth->login($account);
+        $this->afterLogin('magic', $account);
+        $this->clearNext();
 
-        return Response::redirect($this->config->afterLogin);
+        return Response::redirect($this->destination($next));
     }
 
     private function requireSignup(): void
@@ -449,7 +634,7 @@ final class AuthController
 
     private function assertToken(Request $request): void
     {
-        if (!$this->csrf->verify($request->post['_token'] ?? null)) {
+        if (!$this->csrf->verify($this->csrf->posted($request))) {
             throw new HttpError(
                 403,
                 'E_AUTH_CSRF',
@@ -506,5 +691,29 @@ final class AuthController
         $value = $request->post[$name] ?? '';
 
         return is_string($value) ? trim($value) : '';
+    }
+
+    /** A password is taken exactly as typed: trimming would change what the person chose. */
+    private static function secret(Request $request, string $name): string
+    {
+        $value = $request->post[$name] ?? '';
+
+        return is_string($value) ? $value : '';
+    }
+
+    /**
+     * Tells the application a session opened. A password login has no account at
+     * hand yet — the session now holds the id, so the account is read back.
+     */
+    private function afterLogin(string $context, ?Account $account = null): void
+    {
+        if ($account === null) {
+            $id = $this->auth->id();
+            $account = $id === null ? null : $this->accounts->findById($id);
+        }
+
+        if ($account !== null) {
+            $this->config->loggedIn($account, $context);
+        }
     }
 }
