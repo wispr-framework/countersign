@@ -5,8 +5,8 @@
     "license": "MIT",
     "require": {
         "php": "^8.6",
-        "wispr/core": "^0.1",
-        "wispr/database": "^0.1"
+        "wispr/core": "^0.2",
+        "wispr/database": "^0.2"
     },
     "suggest": {
         "wispr/mail": "Required for magic links and password reset: the package builds the message, mail sends it."
