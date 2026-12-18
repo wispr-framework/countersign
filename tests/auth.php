@@ -283,6 +283,27 @@ $session->remove('_auth_id');
 $bad = $c->login($form(['_csrf_token' => $csrf->token(), 'email' => 'gina@example.com', 'password' => 'wrong passphrase', 'next' => '/add?x=1']));
 $check('a failed login keeps the destination in the form', $bad->status() === 422 && str_contains($bad->body, 'name="next" value="/add?x=1"'));
 
+$longTarget = '/add?' . http_build_query([
+    'url' => 'https://www.shop.example/produit?ref=noel',
+    'name' => 'Sony WH-1000XM5 – Casque Bluetooth à réduction de bruit sans fil',
+    'price' => '329,00 €',
+    'image' => 'https://img.shop.example/casque.jpg',
+    'description' => str_repeat('Casque confortable, autonomie 30 heures. ', 12),
+], '', '&', PHP_QUERY_RFC3986);
+$check('a realistic bookmarklet target is longer than 500 bytes', strlen($longTarget) > 500 && strlen($longTarget) < 4096, (string) strlen($longTarget));
+$longAsked = $c->loginForm(Request::create('GET', '/login', [], [], ['next' => $longTarget]));
+$check('a long local destination is kept in the login form', str_contains($longAsked->body, 'name="next" value="' . htmlspecialchars($longTarget, ENT_QUOTES, 'UTF-8') . '"'));
+$session->remove('_auth_id');
+$longMoved = $c->login($form(['_csrf_token' => $csrf->token(), 'email' => 'gina@example.com', 'password' => 'another long passphrase']));
+$check('a destination over 500 bytes is honoured after the password', $loc($longMoved) === $longTarget, strlen($loc($longMoved)) . ' bytes');
+$session->remove('_auth_id');
+$session->remove('_auth_next');
+$tooLong = '/add?x=' . str_repeat('a', 4096);
+$overAsked = $c->loginForm(Request::create('GET', '/login', [], [], ['next' => $tooLong]));
+$check('a destination beyond 4096 bytes is still ignored', !str_contains($overAsked->body, 'name="next"') && $session->get('_auth_next') === null);
+$session->remove('_auth_id');
+$session->remove('_auth_next');
+
 echo "\nthe destination survives a second step (magic link, 2FA, verification)\n";
 
 [$c, $accounts, $session, $csrf, $tokens, $sent] = $build();

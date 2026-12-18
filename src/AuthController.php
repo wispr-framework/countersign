@@ -50,10 +50,14 @@ final class AuthController
      * Where a form must send the reader once the account is proved: the local path it
      * was asked for (`next`), or the configured landing page. Only a path on this site
      * qualifies — `//host`, a scheme, a backslash or a line break are not a destination.
+     *
+     * 4096 bytes: a bookmarklet's prefill (url, name, price, image, description) is a
+     * real form query and easily exceeds 500 bytes. A 500-byte bound silently dropped
+     * the destination and landed the reader on afterLogin, losing the product page.
      */
     private static function validNext(string $raw): string
     {
-        if ($raw === '' || strlen($raw) > 500 || !str_starts_with($raw, '/') || str_starts_with($raw, '//')
+        if ($raw === '' || strlen($raw) > 4096 || !str_starts_with($raw, '/') || str_starts_with($raw, '//')
             || str_contains($raw, '\\') || preg_match('/[\r\n]/', $raw) === 1) {
             return '';
         }
